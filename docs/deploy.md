@@ -34,3 +34,9 @@ key, gone at restart): the progress blocks of `/get` `/put` and the 2-minute lob
 | `SPELUNKY2_SCORE_FIELD` | 0, 1 or 2: which of the result's three u64 is the score. Unset: the boards list is empty (no Rankings tab). |
 | `REWARDS_EVENTS_URL`, `REWARDS_EVENTS_KEY` | Rewards events; unset disables them. |
 | `NX_INTERNAL_URL`, `NX_INTERNAL_KEY` | nx-baas identity (already required). |
+
+## Process termination
+
+Send `SIGTERM` or `SIGINT` and allow at least ten seconds before forcing a stop.
+Allow active requests up to six seconds to finish. Long-lived connections can close at the deadline.
+Check the service logs before retrying interrupted writes.

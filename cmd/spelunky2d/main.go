@@ -46,20 +46,22 @@ var (
 )
 
 func main() {
+	listeners := newHTTPGroup()
+	defer listeners.stop()
 	flag.Parse()
 	s := newServerWith(newIdentityClient(), newConnectivityClient())
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.route)
-	go func() {
+	{
 		h := http.NewServeMux()
 		s.setupErase(h)
 		h.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
 			writeJSON(w, 200, map[string]any{"status": "ok"})
 		})
 		log.Printf("[spelunky2] health on %s", *healthAddr)
-		log.Fatal(http.ListenAndServe(*healthAddr, h))
-	}()
+		listeners.listen(&http.Server{Addr: *healthAddr, Handler: h})
+	}
 
 	log.Printf("[spelunky2] serving x.spelunky2.net on %s", *addr)
 	if *edgeAddr != "" {
@@ -72,7 +74,8 @@ func main() {
 	if *lbsAddr != "" {
 		startLBS(*lbsAddr, s.sessions)
 	}
-	log.Fatal(http.ListenAndServe(*addr, httplog.Middleware(mux)))
+	listeners.listen(&http.Server{Addr: *addr, Handler: httplog.Middleware(mux)})
+	listeners.wait()
 }
 
 type server struct {

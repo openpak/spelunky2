@@ -1,5 +1,9 @@
 # Changelog — spelunky2
 
+## v0.12.1 — 2026-12-14
+
+- Handle termination during service restarts. Allow active requests up to six seconds to finish. Long-lived connections can close at the deadline.
+
 ## v0.12.0 - 2026-11-05
 
 - Link at first use (prds#131): `/nso` answers the reject packet for a BAAS user no active OpenPak account owns (checked against the account core, positive answers cached five minutes; a core outage lets the player in).
