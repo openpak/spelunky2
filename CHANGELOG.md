@@ -1,5 +1,9 @@
 # Changelog — spelunky2
 
+## v0.12.2 — 2026-12-15
+
+- Bind each active lobby member `pid` to its observed UDP source IP in `handleState`, allowing same-IP port rebinds for NAT while silently rejecting packets from a different IP so spoofed traffic cannot evict live members or leak edge session IDs.
+
 ## v0.12.1 — 2026-12-14
 
 - Handle termination during service restarts. Allow active requests up to six seconds to finish. Long-lived connections can close at the deadline.

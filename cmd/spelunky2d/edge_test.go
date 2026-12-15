@@ -49,7 +49,10 @@ func statePacket(lobbyField uint64, seq uint32, rec []byte) []byte {
 
 func TestLobbyCreateJoinAndHub(t *testing.T) {
 	w := newWorld()
-	h := w.handleState(statePacket(lobbyCreate, 1, record("host", 11)))
+	ha := &net.UDPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 1000}
+	ja := &net.UDPAddr{IP: net.IPv4(10, 0, 0, 2), Port: 2000}
+	la := &net.UDPAddr{IP: net.IPv4(10, 0, 0, 3), Port: 3000}
+	h := w.handleState(statePacket(lobbyCreate, 1, record("host", 11)), ha)
 	id := binary.LittleEndian.Uint64(h[0x10:])
 	if id == 0 || h[0x20] != 0 || binary.LittleEndian.Uint32(h[0x18:]) != 1 {
 		t.Fatalf("create reply %x", h[:0x48])
@@ -65,18 +68,15 @@ func TestLobbyCreateJoinAndHub(t *testing.T) {
 		t.Fatalf("reply len %d", len(h))
 	}
 
-	j := w.handleState(statePacket(id, 1, record("join", 22)))
+	j := w.handleState(statePacket(id, 1, record("join", 22)), ja)
 	if binary.LittleEndian.Uint64(j[0x10:]) != id || j[0x20] != 1 {
 		t.Fatalf("join reply %x", j[:0x48])
 	}
 	js := binary.LittleEndian.Uint64(j[8:])
 
-	if r := w.handleState(statePacket(0x1234560, 1, record("lost", 33))); binary.LittleEndian.Uint64(r[0x10:]) != 0 {
+	if r := w.handleState(statePacket(0x1234560, 1, record("lost", 33)), la); binary.LittleEndian.Uint64(r[0x10:]) != 0 {
 		t.Fatal("join of a missing lobby should leave the player idle")
 	}
-
-	ha := &net.UDPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 1000}
-	ja := &net.UDPAddr{IP: net.IPv4(10, 0, 0, 2), Port: 2000}
 	sess := func(s uint64, acks [4]uint32, off int, data []byte) []byte {
 		p := make([]byte, sessionHeader)
 		binary.LittleEndian.PutUint64(p, s)
@@ -133,23 +133,78 @@ func TestProgressRoundTripByToken(t *testing.T) {
 
 func TestNoSessionUntilEveryoneIsReady(t *testing.T) {
 	w := newWorld()
+	ha := &net.UDPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 1000}
+	ja := &net.UDPAddr{IP: net.IPv4(10, 0, 0, 2), Port: 2000}
 	host := record("host", 11)
 	host[0x15] &^= 1
-	h := w.handleState(statePacket(lobbyCreate, 1, host))
+	h := w.handleState(statePacket(lobbyCreate, 1, host), ha)
 	id := binary.LittleEndian.Uint64(h[0x10:])
 	if id == 0 || binary.LittleEndian.Uint64(h[0:]) != 0 || binary.LittleEndian.Uint64(h[8:]) != 0 {
 		t.Fatalf("unready host got %x", h[:0x18])
 	}
-	j := w.handleState(statePacket(id, 1, record("join", 22)))
+	j := w.handleState(statePacket(id, 1, record("join", 22)), ja)
 	if j[0x20] != 1 || binary.LittleEndian.Uint64(j[8:]) != 0 {
 		t.Fatalf("join before the host is ready: %x", j[:0x21])
 	}
 	host[0x15] |= 1
-	h = w.handleState(statePacket(lobbyCreate, 2, host))
+	h = w.handleState(statePacket(lobbyCreate, 2, host), ha)
 	if binary.LittleEndian.Uint64(h[0:]) == 0 || binary.LittleEndian.Uint64(h[8:]) == 0 {
 		t.Fatalf("all ready, host still without a session: %x", h[:0x18])
 	}
-	if j = w.handleState(statePacket(id, 2, record("join", 22))); binary.LittleEndian.Uint64(j[8:]) == 0 {
+	if j = w.handleState(statePacket(id, 2, record("join", 22)), ja); binary.LittleEndian.Uint64(j[8:]) == 0 {
 		t.Fatal("all ready, joiner still without a session")
+	}
+}
+
+func TestLobbyMemberSourceIPBindingAndNATRebind(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	w := newWorld()
+	w.now = func() time.Time { return now }
+
+	hostAddr1 := &net.UDPAddr{IP: net.IPv4(198, 51, 100, 10), Port: 40001}
+	hostAddr2 := &net.UDPAddr{IP: net.IPv4(198, 51, 100, 10), Port: 50002} // same IP, new port (NAT rebind)
+	spoofAddr := &net.UDPAddr{IP: net.IPv4(203, 0, 113, 99), Port: 40001} // different IP
+
+	h := w.handleState(statePacket(lobbyCreate, 1, record("host", 11)), hostAddr1)
+	if h == nil {
+		t.Fatal("initial create failed")
+	}
+	lobbyID := binary.LittleEndian.Uint64(h[0x10:])
+	sessID := binary.LittleEndian.Uint64(h[8:])
+	if lobbyID == 0 || sessID == 0 {
+		t.Fatalf("expected active lobby and session, got lobby=%x sess=%x", lobbyID, sessID)
+	}
+
+	// Same IP with a different UDP port (NAT rebind) must succeed and preserve the session.
+	rebound := w.handleState(statePacket(lobbyID, 2, record("host", 11)), hostAddr2)
+	if rebound == nil {
+		t.Fatal("same-IP NAT port rebind was rejected")
+	}
+	if gotSess := binary.LittleEndian.Uint64(rebound[8:]); gotSess != sessID {
+		t.Fatalf("rebound session = %x, want %x", gotSess, sessID)
+	}
+
+	// Spoofed state packet from a different IP trying to read the session must be dropped (nil reply).
+	if leaked := w.handleState(statePacket(lobbyID, 3, record("host", 11)), spoofAddr); leaked != nil {
+		t.Fatalf("spoofed packet received a reply (sess leak): %x", leaked)
+	}
+
+	// Spoofed idle packet (lobby=0) from a different IP must NOT evict the live member.
+	if evict := w.handleState(statePacket(0, 4, record("host", 11)), spoofAddr); evict != nil {
+		t.Fatalf("spoofed eviction received a reply: %x", evict)
+	}
+	check := w.handleState(statePacket(lobbyID, 5, record("host", 11)), hostAddr2)
+	if check == nil || binary.LittleEndian.Uint64(check[0x10:]) != lobbyID || binary.LittleEndian.Uint64(check[8:]) != sessID {
+		t.Fatalf("live member evicted or altered by spoofed packet: %x", check)
+	}
+
+	// After memberTTL expiry, the pid is no longer active and can re-register from a new IP.
+	now = now.Add(memberTTL + time.Second)
+	fresh := w.handleState(statePacket(lobbyCreate, 6, record("host", 11)), spoofAddr)
+	if fresh == nil || binary.LittleEndian.Uint64(fresh[0x10:]) == 0 {
+		t.Fatal("expired pid could not register from a new IP")
+	}
+	if binary.LittleEndian.Uint64(fresh[8:]) == sessID {
+		t.Fatal("expired pid reused previous edge session id")
 	}
 }

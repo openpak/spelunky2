@@ -43,14 +43,15 @@ const (
 )
 
 type member struct {
-	pid      uint64
-	lob      *lobby
-	slot     int
-	record   []byte
-	pings    [32]byte
-	seq      uint32
-	sess     uint64
-	lastSeen time.Time
+	pid       uint64
+	lob       *lobby
+	slot      int
+	record    []byte
+	pings     [32]byte
+	seq       uint32
+	sess      uint64
+	lastSeen  time.Time
+	lobbyAddr *net.UDPAddr
 
 	// edge side (edge.go)
 	edgeAddr *net.UDPAddr
@@ -118,8 +119,19 @@ func bestEdge(pings [32]byte) byte {
 	return byte(at + 1)
 }
 
+func cloneUDPAddr(a *net.UDPAddr) *net.UDPAddr {
+	if a == nil {
+		return nil
+	}
+	cp := *a
+	if a.IP != nil {
+		cp.IP = append(net.IP(nil), a.IP...)
+	}
+	return &cp
+}
+
 // handleState applies one client state packet and returns the reply.
-func (w *world) handleState(pkt []byte) []byte {
+func (w *world) handleState(pkt []byte, src *net.UDPAddr) []byte {
 	if len(pkt) < stateLen+1 {
 		return nil
 	}
@@ -145,8 +157,14 @@ func (w *world) handleState(pkt []byte) []byte {
 		return idleReply(seq)
 	}
 	if m == nil {
-		m = &member{pid: pid, slot: -1}
+		m = &member{pid: pid, slot: -1, lobbyAddr: cloneUDPAddr(src)}
 		w.byPID[pid] = m
+	} else if src != nil {
+		if m.lobbyAddr != nil && m.lobbyAddr.IP != nil && src.IP != nil && !m.lobbyAddr.IP.Equal(src.IP) {
+			log.Printf("[spelunky2] lobby: rejected state for %s from %s (source IP mismatch)", redact.Tag(pid), redact.Tag(src.String()))
+			return nil
+		}
+		m.lobbyAddr = cloneUDPAddr(src)
 	}
 	if len(rec) > 21 && (len(m.record) <= 21 || m.record[21] != rec[21]) {
 		log.Printf("[spelunky2] lobby: %s flags=%#x", redact.Tag(pid), rec[21])
@@ -328,9 +346,13 @@ func serveLobby(addr string, w *world) {
 		if err != nil {
 			continue
 		}
-		rep := w.handleState(buf[:n])
-		if rep == nil {
+		if n < stateLen+1 {
 			log.Printf("[spelunky2] lobby: short packet from %s len=%d", redact.Tag(src.String()), n)
+			continue
+		}
+		ua, _ := src.(*net.UDPAddr)
+		rep := w.handleState(buf[:n], ua)
+		if rep == nil {
 			continue
 		}
 		_, _ = pc.WriteTo(rep, src)
